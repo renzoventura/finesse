@@ -1,4 +1,4 @@
-import { ApplicationCommandOptionType } from "discord.js";
+import { OptionType } from "../discord/api.js";
 
 export const commands = [
   {
@@ -12,7 +12,7 @@ export const commands = [
     dm_permission: false,
     options: [
       {
-        type: ApplicationCommandOptionType.String,
+        type: OptionType.String,
         name: "note",
         description: "What you trained",
         required: false,
@@ -40,19 +40,19 @@ export const commands = [
     dm_permission: false,
     options: [
       {
-        type: ApplicationCommandOptionType.String,
+        type: OptionType.String,
         name: "level",
         description: "e.g. beginner, intermediate",
         required: false,
       },
       {
-        type: ApplicationCommandOptionType.String,
+        type: OptionType.String,
         name: "goal",
         description: "What you're training toward",
         required: false,
       },
       {
-        type: ApplicationCommandOptionType.Integer,
+        type: OptionType.Integer,
         name: "target",
         description: "Sessions per week (default 3)",
         required: false,
@@ -67,7 +67,7 @@ export const commands = [
     dm_permission: false,
     options: [
       {
-        type: ApplicationCommandOptionType.String,
+        type: OptionType.String,
         name: "question",
         description: "What do you want help with?",
         required: false,

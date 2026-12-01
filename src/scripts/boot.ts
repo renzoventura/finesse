@@ -1,7 +1,8 @@
-import { type Client, Events } from "discord.js";
-import { createClient } from "../bot/client.js";
-import { type Config, loadConfig } from "../config.js";
-import { type FinesseDb, openDb } from "../db.js";
+import type { Config } from "../config.js";
+import { loadConfig } from "../config-node.js";
+import type { FinesseDb } from "../db.js";
+import { openDb } from "../db-node.js";
+import { createDiscordRest, type DiscordOut } from "../discord/api.js";
 
 export function isDryRun(argv = process.argv): boolean {
   return argv.includes("--dry");
@@ -26,25 +27,18 @@ export function bootDb(): { config: Config; db: FinesseDb } {
 }
 
 export async function bootBot(): Promise<{
-  client: Client;
+  discord: DiscordOut;
   db: FinesseDb;
   config: Config;
   shutdown: () => Promise<void>;
 }> {
   const { config, db } = bootDb();
-  const client = createClient();
-  const ready = new Promise<void>((resolve) => {
-    client.once(Events.ClientReady, () => resolve());
-  });
-  await client.login(config.token);
-  await ready;
   return {
-    client,
+    discord: createDiscordRest(config.token),
     db,
     config,
     shutdown: async () => {
       db.close();
-      client.destroy();
     },
   };
 }

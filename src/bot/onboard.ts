@@ -1,4 +1,4 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from "discord.js";
+import { ButtonStyle, type Component, ComponentType } from "../discord/api.js";
 
 export const ONBOARD = {
   link: "onboard:link",
@@ -9,19 +9,28 @@ export const ONBOARD = {
 export const CONNECT_SNOOZE_MS = 2 * 24 * 60 * 60 * 1000;
 export const CONNECT_NUDGE_GAP_MS = 20 * 60 * 60 * 1000;
 
-export function onboardButtons(): ActionRowBuilder<ButtonBuilder> {
-  return new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder()
-      .setCustomId(ONBOARD.link)
-      .setLabel("Link Intervals.icu")
-      .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId(ONBOARD.watch)
-      .setLabel("How to connect a watch")
-      .setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder()
-      .setCustomId(ONBOARD.later)
-      .setLabel("I'll use /done for now")
-      .setStyle(ButtonStyle.Secondary),
-  );
+export function onboardButtons(): Component {
+  return {
+    type: ComponentType.ActionRow,
+    components: [
+      {
+        type: ComponentType.Button,
+        custom_id: ONBOARD.link,
+        label: "Link Intervals.icu",
+        style: ButtonStyle.Primary,
+      },
+      {
+        type: ComponentType.Button,
+        custom_id: ONBOARD.watch,
+        label: "How to connect a watch",
+        style: ButtonStyle.Secondary,
+      },
+      {
+        type: ComponentType.Button,
+        custom_id: ONBOARD.later,
+        label: "I'll use /done for now",
+        style: ButtonStyle.Secondary,
+      },
+    ],
+  };
 }

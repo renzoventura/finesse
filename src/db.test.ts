@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { openDb } from "./db.js";
+import { openDb } from "./db-node.js";
 
 const TZ = "Australia/Sydney";
 const TARGET = 3;

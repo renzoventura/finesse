@@ -1,20 +1,11 @@
-import {
-  ActionRowBuilder,
-  type ButtonInteraction,
-  type ChatInputCommandInteraction,
-  type Interaction,
-  MessageFlags,
-  type MessageReaction,
-  ModalBuilder,
-  type ModalSubmitInteraction,
-  type PartialMessageReaction,
-  type PartialUser,
-  TextInputBuilder,
-  TextInputStyle,
-  type User,
-} from "discord.js";
 import type { Config } from "../config.js";
 import type { FinesseDb } from "../db.js";
+import {
+  type Component,
+  ComponentType,
+  type DiscordOut,
+  TextInputStyle,
+} from "../discord/api.js";
 import {
   clipDiscord,
   coachSystemPrompt,
@@ -48,29 +39,53 @@ import { CONNECT_SNOOZE_MS, ONBOARD, onboardButtons } from "./onboard.js";
 
 export const CHECK_EMOJI = "✅";
 
-const hidden = { flags: MessageFlags.Ephemeral } as const;
-
 export type AppContext = {
   db: FinesseDb;
   config: Config;
   llm: LlmProvider | null;
   sources: Record<string, ActivitySource>;
+  discord: DiscordOut;
 };
 
-export function createHandlers(ctx: AppContext) {
-  return {
-    onInteraction: (interaction: Interaction) =>
-      onInteraction(ctx, interaction),
-    onReaction: (
-      reaction: MessageReaction | PartialMessageReaction,
-      user: User | PartialUser,
-    ) => onReaction(ctx, reaction, user),
-  };
-}
+/** A slash command, button press, or modal submit, independent of how it reached us. */
+export type InteractionInput = {
+  kind: "command" | "button" | "modal";
+  /** Command name for commands, custom_id for buttons and modals. */
+  name: string;
+  guildId: string | null;
+  channelId: string | null;
+  user: { id: string; name: string };
+  options: Record<string, string | number | boolean>;
+  fields: Record<string, string>;
+};
 
-function displayName(user: User): string {
-  return user.displayName;
-}
+export type Reply = {
+  content: string;
+  components?: Component[];
+  ephemeral?: boolean;
+};
+
+export type Modal = {
+  custom_id: string;
+  title: string;
+  components: Component[];
+};
+
+export type Responder = {
+  reply(reply: Reply): Promise<void>;
+  defer(ephemeral: boolean): Promise<void>;
+  edit(reply: Reply): Promise<void>;
+  followUp(reply: Reply): Promise<void>;
+  showModal(modal: Modal): Promise<void>;
+  readonly acknowledged: boolean;
+};
+
+export type ReactionInput = {
+  emoji: string | null;
+  channelId: string;
+  guildId: string | null;
+  user: { id: string; name: string; bot: boolean };
+};
 
 function statusOpts(ctx: AppContext, now = new Date()) {
   return {
@@ -80,125 +95,101 @@ function statusOpts(ctx: AppContext, now = new Date()) {
   };
 }
 
-function inScope(ctx: AppContext, interaction: Interaction): boolean {
-  if (interaction.guildId === ctx.config.guildId) {
-    return true;
-  }
-  if (interaction.guildId) {
-    return false;
-  }
-  if (interaction.isButton() && interaction.customId.startsWith("onboard:")) {
-    return true;
-  }
-  return (
-    interaction.isModalSubmit() && interaction.customId.startsWith("connect:")
-  );
+function option(input: InteractionInput, name: string): string | null {
+  const value = input.options[name];
+  return typeof value === "string" ? value : null;
 }
 
-async function onInteraction(
+function intOption(input: InteractionInput, name: string): number | null {
+  const value = input.options[name];
+  return typeof value === "number" ? value : null;
+}
+
+function inScope(ctx: AppContext, input: InteractionInput): boolean {
+  if (input.guildId === ctx.config.guildId) {
+    return true;
+  }
+  if (input.guildId) {
+    return false;
+  }
+  if (input.kind === "button" && input.name.startsWith("onboard:")) {
+    return true;
+  }
+  return input.kind === "modal" && input.name.startsWith("connect:");
+}
+
+const COMMANDS: Record<
+  string,
+  (ctx: AppContext, input: InteractionInput, res: Responder) => Promise<void>
+> = {
+  join: handleJoin,
+  done: handleDone,
+  status: handleStatus,
+  daily: handleDaily,
+  week: handleWeek,
+  setup: handleSetup,
+  coach: handleCoach,
+  connect: handleConnect,
+};
+
+export async function handleInteraction(
   ctx: AppContext,
-  interaction: Interaction,
+  input: InteractionInput,
+  res: Responder,
 ): Promise<void> {
-  if (!inScope(ctx, interaction)) {
+  if (!inScope(ctx, input)) {
     return;
   }
-
   try {
-    if (interaction.isButton()) {
-      await handleOnboardButton(ctx, interaction);
+    if (input.kind === "button") {
+      await handleOnboardButton(ctx, input, res);
       return;
     }
-    if (interaction.isModalSubmit()) {
-      await handleConnectModal(ctx, interaction);
+    if (input.kind === "modal") {
+      await handleConnectModal(ctx, input, res);
       return;
     }
-    if (!interaction.isChatInputCommand()) {
-      return;
-    }
-    if (interaction.commandName === "join") {
-      await handleJoin(ctx, interaction);
-      return;
-    }
-    if (interaction.commandName === "done") {
-      await handleDone(ctx, interaction);
-      return;
-    }
-    if (interaction.commandName === "status") {
-      await handleStatus(ctx, interaction);
-      return;
-    }
-    if (interaction.commandName === "daily") {
-      await handleDaily(ctx, interaction);
-      return;
-    }
-    if (interaction.commandName === "week") {
-      await handleWeek(ctx, interaction);
-      return;
-    }
-    if (interaction.commandName === "setup") {
-      await handleSetup(ctx, interaction);
-      return;
-    }
-    if (interaction.commandName === "coach") {
-      await handleCoach(ctx, interaction);
-      return;
-    }
-    if (interaction.commandName === "connect") {
-      await handleConnect(ctx, interaction);
-    }
+    await COMMANDS[input.name]?.(ctx, input, res);
   } catch (error) {
-    console.error(
-      "[command]",
-      interaction.isChatInputCommand()
-        ? interaction.commandName
-        : interaction.isModalSubmit()
-          ? interaction.customId
-          : interaction.isButton()
-            ? interaction.customId
-            : "interaction",
-      error,
-    );
-    const content = "Something broke. Try again in a moment.";
-    if (interaction.isRepliable()) {
-      if (interaction.deferred || interaction.replied) {
-        await interaction
-          .followUp({ content, ...hidden })
-          .catch(() => undefined);
-      } else {
-        await interaction.reply({ content, ...hidden }).catch(() => undefined);
-      }
+    console.error("[command]", input.name, error);
+    const reply = {
+      content: "Something broke. Try again in a moment.",
+      ephemeral: true,
+    };
+    if (res.acknowledged) {
+      await res.followUp(reply).catch(() => undefined);
+    } else {
+      await res.reply(reply).catch(() => undefined);
     }
   }
 }
 
 async function handleJoin(
   ctx: AppContext,
-  interaction: ChatInputCommandInteraction,
+  input: InteractionInput,
+  res: Responder,
 ): Promise<void> {
-  const joined = ctx.db.join(
-    interaction.user.id,
-    displayName(interaction.user),
-  );
-  if (!ctx.db.needsIntervals(interaction.user.id)) {
-    await interaction.reply({
+  const joined = ctx.db.join(input.user.id, input.user.name);
+  if (!ctx.db.needsIntervals(input.user.id)) {
+    await res.reply({
       content: joinReply(
         joined.already,
         ctx.config.channelId,
         ctx.config.weeklyTarget,
       ),
-      ...hidden,
+      ephemeral: true,
     });
     return;
   }
   const postedInChannel = !joined.already;
   if (postedInChannel) {
     await postOnboardWelcome(
-      interaction.client,
+      ctx.discord,
       ctx.config.channelId,
-      onboardWelcomeChannel(interaction.user.id),
+      onboardWelcomeChannel(input.user.id),
     );
   }
-  await interaction.reply({
+  await res.reply({
     content: onboardPrivate({
       already: joined.already,
       weeklyTarget: ctx.config.weeklyTarget,
@@ -206,34 +197,31 @@ async function handleJoin(
       postedInChannel,
     }),
     components: [onboardButtons()],
-    ...hidden,
+    ephemeral: true,
   });
 }
 
 async function handleDone(
   ctx: AppContext,
-  interaction: ChatInputCommandInteraction,
+  input: InteractionInput,
+  res: Responder,
 ): Promise<void> {
-  if (interaction.channelId !== ctx.config.channelId) {
-    await interaction.reply({
+  if (input.channelId !== ctx.config.channelId) {
+    await res.reply({
       content: `Log sessions in <#${ctx.config.channelId}>.`,
-      ...hidden,
+      ephemeral: true,
     });
     return;
   }
-  const joined = ctx.db.join(
-    interaction.user.id,
-    displayName(interaction.user),
-  );
-  const note = interaction.options.getString("note");
-  const result = ctx.db.recordCheckin(
-    interaction.user.id,
-    displayName(interaction.user),
-    note,
-    { now: new Date(), timeZone: ctx.config.tz, source: "manual" },
-  );
-  const profile = ctx.db.getUser(interaction.user.id);
-  await interaction.reply({
+  const joined = ctx.db.join(input.user.id, input.user.name);
+  const note = option(input, "note");
+  const result = ctx.db.recordCheckin(input.user.id, input.user.name, note, {
+    now: new Date(),
+    timeZone: ctx.config.tz,
+    source: "manual",
+  });
+  const profile = ctx.db.getUser(input.user.id);
+  await res.reply({
     content: doneReply({
       created: result.created,
       note,
@@ -241,36 +229,37 @@ async function handleDone(
       weeklyTarget: profile?.weeklyTarget ?? ctx.config.weeklyTarget,
     }),
   });
-  if (!ctx.db.needsIntervals(interaction.user.id)) {
+  if (!ctx.db.needsIntervals(input.user.id)) {
     return;
   }
   if (!joined.already) {
     await postOnboardWelcome(
-      interaction.client,
+      ctx.discord,
       ctx.config.channelId,
-      onboardWelcomeChannel(interaction.user.id),
+      onboardWelcomeChannel(input.user.id),
     );
     return;
   }
-  if (!ctx.db.isConnectSnoozed(interaction.user.id, new Date())) {
-    await interaction.followUp({
+  if (!ctx.db.isConnectSnoozed(input.user.id, new Date())) {
+    await res.followUp({
       content: onboardDoneHint(),
       components: [onboardButtons()],
-      ...hidden,
+      ephemeral: true,
     });
   }
 }
 
 async function handleStatus(
   ctx: AppContext,
-  interaction: ChatInputCommandInteraction,
+  input: InteractionInput,
+  res: Responder,
 ): Promise<void> {
   const status = ctx.db.status(statusOpts(ctx));
   const you = status.people.find(
-    (person) => person.discordId === interaction.user.id,
+    (person) => person.discordId === input.user.id,
   );
-  const needsLink = ctx.db.needsIntervals(interaction.user.id);
-  await interaction.reply({
+  const needsLink = ctx.db.needsIntervals(input.user.id);
+  await res.reply({
     content: statusMessage({
       weekStart: status.weekStart,
       groupStreak: status.groupStreak,
@@ -279,89 +268,89 @@ async function handleStatus(
       people: status.people,
     }),
     components: needsLink ? [onboardButtons()] : [],
-    ...hidden,
+    ephemeral: true,
   });
 }
 
 async function handleDaily(
   ctx: AppContext,
-  interaction: ChatInputCommandInteraction,
+  _input: InteractionInput,
+  res: Responder,
 ): Promise<void> {
   const text = renderDailyUpdate(ctx.db, ctx.config);
   if (!text) {
-    await interaction.reply({
+    await res.reply({
       content: "Nobody has joined the crew yet. `/join` or `/done` to get in.",
-      ...hidden,
+      ephemeral: true,
     });
     return;
   }
-  await interaction.reply({ content: text });
+  await res.reply({ content: text });
 }
 
 async function handleWeek(
   ctx: AppContext,
-  interaction: ChatInputCommandInteraction,
+  _input: InteractionInput,
+  res: Responder,
 ): Promise<void> {
-  await interaction.reply({
+  await res.reply({
     content: clipDiscord(renderSundaySummary(ctx.db, ctx.config)),
   });
 }
 
 async function handleSetup(
   ctx: AppContext,
-  interaction: ChatInputCommandInteraction,
+  input: InteractionInput,
+  res: Responder,
 ): Promise<void> {
-  const level = interaction.options.getString("level") ?? undefined;
-  const goal = interaction.options.getString("goal") ?? undefined;
-  const target = interaction.options.getInteger("target") ?? undefined;
+  const level = option(input, "level") ?? undefined;
+  const goal = option(input, "goal") ?? undefined;
+  const target = intOption(input, "target") ?? undefined;
   if (!level && !goal && target === undefined) {
-    const existing = ctx.db.getUser(interaction.user.id);
-    await interaction.reply({
+    const existing = ctx.db.getUser(input.user.id);
+    await res.reply({
       content: existing
         ? setupReply(existing)
         : "Set `level`, `goal`, or `target`. Example: `/setup level:intermediate goal:5k target:3`",
-      ...hidden,
+      ephemeral: true,
     });
     return;
   }
-  const profile = ctx.db.updateProfile(
-    interaction.user.id,
-    displayName(interaction.user),
-    { level, goal, weeklyTarget: target ?? undefined },
-  );
-  await interaction.reply({
-    content: setupReply(profile),
-    ...hidden,
+  const profile = ctx.db.updateProfile(input.user.id, input.user.name, {
+    level,
+    goal,
+    weeklyTarget: target,
   });
+  await res.reply({ content: setupReply(profile), ephemeral: true });
 }
 
 async function handleCoach(
   ctx: AppContext,
-  interaction: ChatInputCommandInteraction,
+  input: InteractionInput,
+  res: Responder,
 ): Promise<void> {
   if (!ctx.llm) {
-    await interaction.reply({
+    await res.reply({
       content:
         "Coach is off until an LLM is configured (`GEMINI_API_KEY` + `LLM_PROVIDER=gemini`).",
-      ...hidden,
+      ephemeral: true,
     });
     return;
   }
-  await interaction.deferReply(hidden);
-  ctx.db.join(interaction.user.id, displayName(interaction.user));
+  await res.defer(true);
+  ctx.db.join(input.user.id, input.user.name);
   const now = new Date();
   const status = ctx.db.status(statusOpts(ctx, now));
   const you = status.people.find(
-    (person) => person.discordId === interaction.user.id,
+    (person) => person.discordId === input.user.id,
   );
   const today = toLocalDate(now, ctx.config.tz);
-  const recent = ctx.db.weekCheckins(interaction.user.id, status.weekStart);
-  const question =
-    interaction.options.getString("question") ?? "What should I do today?";
+  const recent = ctx.db.weekCheckins(input.user.id, status.weekStart);
+  const question = option(input, "question") ?? "What should I do today?";
   const text = await ctx.llm.complete({
     system: coachSystemPrompt(),
     user: coachUserPrompt({
-      name: displayName(interaction.user),
+      name: input.user.name,
       question,
       level: you?.level ?? null,
       goal: you?.goal ?? null,
@@ -371,133 +360,137 @@ async function handleCoach(
       recent,
     }),
   });
-  await interaction.editReply({ content: clipDiscord(text) });
+  await res.edit({ content: clipDiscord(text) });
   if (
-    ctx.db.needsIntervals(interaction.user.id) &&
-    !ctx.db.isConnectSnoozed(interaction.user.id, now)
+    ctx.db.needsIntervals(input.user.id) &&
+    !ctx.db.isConnectSnoozed(input.user.id, now)
   ) {
-    await interaction.followUp({
+    await res.followUp({
       content: onboardLinkHint(),
       components: [onboardButtons()],
-      ...hidden,
+      ephemeral: true,
     });
   }
 }
 
 async function handleConnect(
   ctx: AppContext,
-  interaction: ChatInputCommandInteraction,
+  input: InteractionInput,
+  res: Responder,
 ): Promise<void> {
-  ctx.db.join(interaction.user.id, displayName(interaction.user));
-  await startConnect(ctx, interaction);
+  ctx.db.join(input.user.id, input.user.name);
+  await startConnect(ctx, input, res);
 }
 
 async function handleOnboardButton(
   ctx: AppContext,
-  interaction: ButtonInteraction,
+  input: InteractionInput,
+  res: Responder,
 ): Promise<void> {
-  if (interaction.customId === ONBOARD.watch) {
-    await interaction.reply({
+  if (input.name === ONBOARD.watch) {
+    await res.reply({
       content: onboardWatchSteps(),
       components: [onboardButtons()],
-      ...hidden,
+      ephemeral: true,
     });
     return;
   }
-  if (interaction.customId === ONBOARD.later) {
-    ctx.db.join(interaction.user.id, displayName(interaction.user));
+  if (input.name === ONBOARD.later) {
+    ctx.db.join(input.user.id, input.user.name);
     ctx.db.snoozeConnect(
-      interaction.user.id,
+      input.user.id,
       new Date(Date.now() + CONNECT_SNOOZE_MS),
     );
-    await interaction.reply({ content: onboardLaterReply(), ...hidden });
+    await res.reply({ content: onboardLaterReply(), ephemeral: true });
     return;
   }
-  if (interaction.customId !== ONBOARD.link) {
+  if (input.name !== ONBOARD.link) {
     return;
   }
-  ctx.db.join(interaction.user.id, displayName(interaction.user));
-  if (!ctx.db.needsIntervals(interaction.user.id)) {
-    await interaction.reply({ content: onboardAlreadyLinked(), ...hidden });
+  ctx.db.join(input.user.id, input.user.name);
+  if (!ctx.db.needsIntervals(input.user.id)) {
+    await res.reply({ content: onboardAlreadyLinked(), ephemeral: true });
     return;
   }
-  await startConnect(ctx, interaction);
+  await startConnect(ctx, input, res);
 }
 
 async function startConnect(
   ctx: AppContext,
-  interaction: ChatInputCommandInteraction | ButtonInteraction,
+  input: InteractionInput,
+  res: Responder,
 ): Promise<void> {
   const source = ctx.sources.intervals;
   if (!source) {
-    await interaction.reply({
+    await res.reply({
       content: "Intervals.icu is not wired up on this bot.",
-      ...hidden,
+      ephemeral: true,
     });
     return;
   }
   if (source.auth === "api_key") {
-    await interaction.showModal(apiKeyModal(source.id));
+    await res.showModal(apiKeyModal(source.id));
     return;
   }
   if (!ctx.config.publicUrl) {
-    await interaction.reply({
+    await res.reply({
       content:
         "Intervals OAuth needs `PUBLIC_URL` (the public https origin of this bot).",
-      ...hidden,
+      ephemeral: true,
     });
     return;
   }
-  const state = ctx.db.createOauthState(interaction.user.id, source.id);
+  const state = ctx.db.createOauthState(input.user.id, source.id);
   const url = source.authorizeUrl(
     state,
     oauthRedirectUri(ctx.config.publicUrl, source.id),
   );
-  await interaction.reply({
+  await res.reply({
     content: `Connect **Intervals.icu** (opens in browser):\n${url}\n\nActivities that arrived in Intervals via Strava do not fire instant webhooks; the 15-minute pull still catches them.`,
-    ...hidden,
+    ephemeral: true,
   });
 }
 
 async function handleConnectModal(
   ctx: AppContext,
-  interaction: ModalSubmitInteraction,
+  input: InteractionInput,
+  res: Responder,
 ): Promise<void> {
-  if (!interaction.customId.startsWith("connect:")) {
+  if (!input.name.startsWith("connect:")) {
     return;
   }
-  const sourceId = interaction.customId.slice("connect:".length);
+  const sourceId = input.name.slice("connect:".length);
   const source = ctx.sources[sourceId];
   if (source?.auth !== "api_key") {
-    await interaction.reply({
+    await res.reply({
       content: "Intervals.icu is not wired up on this bot.",
-      ...hidden,
+      ephemeral: true,
     });
     return;
   }
-  const apiKey = interaction.fields.getTextInputValue("api_key").trim();
+  const apiKey = (input.fields.api_key ?? "").trim();
   if (apiKey.length < 8) {
-    await interaction.reply({
+    await res.reply({
       content:
         "That doesn't look like an Intervals.icu API key. Copy it from Settings → Developer Settings.",
-      ...hidden,
+      ephemeral: true,
     });
     return;
   }
 
-  await interaction.deferReply(hidden);
-  ctx.db.join(interaction.user.id, displayName(interaction.user));
+  await res.defer(true);
+  ctx.db.join(input.user.id, input.user.name);
   try {
     const tokens = await source.verifyApiKey(apiKey);
     ctx.db.upsertSourceAccount({
-      discordId: interaction.user.id,
-      name: displayName(interaction.user),
+      discordId: input.user.id,
+      name: input.user.name,
       source: source.id,
       ...tokens,
     });
   } catch (error) {
     console.error("[connect]", source.id, error);
-    await interaction.editReply({
+    await res.edit({
       content:
         "Intervals.icu rejected that key. In [intervals.icu](https://intervals.icu/) go to **Settings → Developer Settings**, copy the API key, and tap **Link Intervals.icu** again. Don't paste it in the channel.",
     });
@@ -514,7 +507,7 @@ async function handleConnectModal(
     });
     posted = result.notices.length;
     await postChannelMessages(
-      interaction.client,
+      ctx.discord,
       ctx.config.channelId,
       result.notices,
     );
@@ -526,79 +519,67 @@ async function handleConnectModal(
     posted > 0
       ? ` Posted **${posted}** workout(s) from the last ${ctx.config.lookbackHours}h in the crew channel.`
       : ` No new workouts in the last ${ctx.config.lookbackHours}h (already posted, or Intervals has nothing yet).`;
-  await interaction.editReply({
+  await res.edit({
     content: `Linked **Intervals.icu**.${logged} New sessions ping the crew channel within about 15 minutes (Garmin, Amazfit, Strava, or Apple Watch — as long as they show up on Intervals). Missed sync: \`/done\`.`,
   });
 }
 
-function apiKeyModal(sourceId: string): ModalBuilder {
-  const keyInput = new TextInputBuilder()
-    .setCustomId("api_key")
-    .setLabel("API key from Settings → Developer")
-    .setStyle(TextInputStyle.Short)
-    .setRequired(true)
-    .setMinLength(8)
-    .setMaxLength(128)
-    .setPlaceholder("Paste your Intervals.icu API key");
-  return new ModalBuilder()
-    .setCustomId(`connect:${sourceId}`)
-    .setTitle("Intervals.icu API key")
-    .addComponents(
-      new ActionRowBuilder<TextInputBuilder>().addComponents(keyInput),
-    );
+function apiKeyModal(sourceId: string): Modal {
+  return {
+    custom_id: `connect:${sourceId}`,
+    title: "Intervals.icu API key",
+    components: [
+      {
+        type: ComponentType.ActionRow,
+        components: [
+          {
+            type: ComponentType.TextInput,
+            custom_id: "api_key",
+            label: "API key from Settings → Developer",
+            style: TextInputStyle.Short,
+            required: true,
+            min_length: 8,
+            max_length: 128,
+            placeholder: "Paste your Intervals.icu API key",
+          },
+        ],
+      },
+    ],
+  };
 }
 
-async function onReaction(
+export async function handleReaction(
   ctx: AppContext,
-  reaction: MessageReaction | PartialMessageReaction,
-  user: User | PartialUser,
+  input: ReactionInput,
 ): Promise<void> {
   try {
-    if (reaction.partial) {
-      await reaction.fetch();
-    }
-    const fullUser = await user.fetch();
-    if (fullUser.bot) {
+    if (input.user.bot || input.emoji !== CHECK_EMOJI) {
       return;
     }
-    if (reaction.emoji.name !== CHECK_EMOJI) {
+    if (
+      input.channelId !== ctx.config.channelId ||
+      input.guildId !== ctx.config.guildId
+    ) {
       return;
     }
-    if (reaction.message.channelId !== ctx.config.channelId) {
-      return;
-    }
-    if (reaction.message.guildId !== ctx.config.guildId) {
-      return;
-    }
-
-    const joined = ctx.db.join(fullUser.id, displayName(fullUser));
-    const now = new Date();
-    const result = ctx.db.recordCheckin(
-      fullUser.id,
-      displayName(fullUser),
-      null,
-      {
-        now,
-        timeZone: ctx.config.tz,
-        source: "manual",
-      },
-    );
+    const joined = ctx.db.join(input.user.id, input.user.name);
+    const result = ctx.db.recordCheckin(input.user.id, input.user.name, null, {
+      now: new Date(),
+      timeZone: ctx.config.tz,
+      source: "manual",
+    });
     if (!result.created) {
       return;
     }
-
-    const channel = reaction.message.channel;
-    const profile = ctx.db.getUser(fullUser.id);
-    if (channel.isSendable()) {
-      await channel.send(
-        `Logged **${displayName(fullUser)}** — **${result.checkinsThisWeek}/${profile?.weeklyTarget ?? ctx.config.weeklyTarget}** this week.`,
-      );
-    }
-    if (!joined.already && ctx.db.needsIntervals(fullUser.id)) {
+    const profile = ctx.db.getUser(input.user.id);
+    await ctx.discord.send(input.channelId, {
+      content: `Logged **${input.user.name}** — **${result.checkinsThisWeek}/${profile?.weeklyTarget ?? ctx.config.weeklyTarget}** this week.`,
+    });
+    if (!joined.already && ctx.db.needsIntervals(input.user.id)) {
       await postOnboardWelcome(
-        reaction.client,
+        ctx.discord,
         ctx.config.channelId,
-        onboardWelcomeChannel(fullUser.id),
+        onboardWelcomeChannel(input.user.id),
       );
     }
   } catch (error) {
