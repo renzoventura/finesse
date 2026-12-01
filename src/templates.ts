@@ -1,4 +1,5 @@
 import type { CheckinRow, StatusPerson } from "./db.js";
+import { clipDiscord } from "./llm/prompts.js";
 import { addDays, formatShortDate, sundayOf } from "./streaks.js";
 import { WORKOUT_KINDS, workoutKind } from "./workout-kinds.js";
 
@@ -320,6 +321,40 @@ export function connectNudgeChannel(discordIds: string[]): string | null {
     "",
     "Tap **Link Intervals.icu** (API key stays in the popup). Watch setup is the other button. `/done` works in the meantime.",
   ].join("\n");
+}
+
+export function outageCatchUpMessages(input: {
+  oldest: string;
+  today: string;
+  groupStreak: number;
+  linked: number;
+  weeks: Array<{
+    weekStart: string;
+    current: boolean;
+    people: CrewBoardPerson[];
+  }>;
+}): string[] {
+  const intro = [
+    `🔁 **Catch-up** — Finesse was down, so Discord missed workouts after **${formatShortDate(input.oldest)}**.`,
+    "Intervals sessions are now logged. Streaks were rebuilt from **days trained** (3/week). Two sessions on the same day still count as one day.",
+    `Through **${formatShortDate(input.today)}**. Linked accounts: **${input.linked}**. Group streak is now **${input.groupStreak}**.`,
+  ].join("\n");
+  const messages = [clipDiscord(intro)];
+  for (const week of input.weeks) {
+    const label = week.current ? "This week" : "Missed week";
+    const header = `**${label}** (${formatShortDate(week.weekStart)} – ${formatShortDate(sundayOf(week.weekStart))})`;
+    const blocks = week.people.map((person) => {
+      const mark = person.hit ? "✅" : "❌";
+      const streak = week.current ? ` · streak ${person.currentStreak}` : "";
+      return `<@${person.discordId}> — **${person.checkins}/${person.weeklyTarget}** ${mark}${streak}\n${sessionLines(person.sessions)}`;
+    });
+    messages.push(
+      clipDiscord(
+        [header, "", blocks.join("\n\n") || "No one linked."].join("\n"),
+      ),
+    );
+  }
+  return messages;
 }
 
 export function autoCheckinNotice(input: {

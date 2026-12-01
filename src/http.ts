@@ -1,7 +1,9 @@
+import { timingSafeEqual } from "node:crypto";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import type { Config } from "./config.js";
 import type { FinesseDb } from "./db.js";
+import { runOutageCatchUp } from "./sources/catch-up.js";
 import { oauthRedirectUri } from "./sources/create.js";
 import { ingestSource } from "./sources/ingest.js";
 import {
@@ -23,6 +25,37 @@ export function startHttpServer(
   const app = new Hono();
 
   app.get("/health", (c) => c.text("ok"));
+
+  app.post("/internal/catch-up", async (c) => {
+    if (!bearerMatches(config.token, c.req.header("authorization"))) {
+      return c.text("unauthorized", 401);
+    }
+    const oldest = c.req.query("oldest") ?? undefined;
+    const post = c.req.query("post") !== "0";
+    try {
+      const result = await runOutageCatchUp(db, config, { oldest });
+      if (post && hooks.onAutoCheckin) {
+        for (const message of result.recap) {
+          await hooks.onAutoCheckin(message).catch((error: unknown) => {
+            console.error("[catch-up] notify", error);
+          });
+        }
+      }
+      console.log(
+        `[catch-up] ${result.claimed} workout(s), ${result.created} new day(s) from ${result.users} accounts`,
+      );
+      return c.json({
+        created: result.created,
+        claimed: result.claimed,
+        users: result.users,
+        posted: post,
+        recap: result.recap,
+      });
+    } catch (error) {
+      console.error("[catch-up]", error);
+      return c.text("catch-up failed", 500);
+    }
+  });
 
   app.get("/webhooks/intervals", (c) => {
     if (!config.intervalsWebhookSecret) {
@@ -131,4 +164,13 @@ export function startHttpServer(
 
   serve({ fetch: app.fetch, port: config.port });
   console.log(`HTTP listening on :${config.port}`);
+}
+
+function bearerMatches(expected: string, header: string | undefined): boolean {
+  if (!header?.startsWith("Bearer ")) {
+    return false;
+  }
+  const got = Buffer.from(header.slice(7));
+  const want = Buffer.from(expected);
+  return got.length === want.length && timingSafeEqual(got, want);
 }

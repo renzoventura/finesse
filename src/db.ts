@@ -93,6 +93,13 @@ export function openDb(path: string) {
     ensureWeek: (now: Date, timeZone: string) => ensureWeek(db, now, timeZone),
     catchUp: (opts: { now: Date; timeZone: string; weeklyTarget: number }) =>
       catchUp(db, opts),
+    rebuildStreaks: (opts: {
+      now: Date;
+      timeZone: string;
+      weeklyTarget: number;
+    }) => rebuildStreaks(db, opts),
+    weekPeople: (weekStart: string, weeklyTarget: number) =>
+      weekPeople(db, weekStart, weeklyTarget),
     join: (discordId: string, name: string) => joinUser(db, discordId, name),
     getUser: (discordId: string) => getUser(db, discordId),
     updateProfile: (
@@ -343,6 +350,34 @@ function catchUp(
     }
   });
   apply();
+}
+
+/** Recompute personal and group streaks from every stored check-in day. */
+function rebuildStreaks(
+  db: Sqlite,
+  opts: { now: Date; timeZone: string; weeklyTarget: number },
+): void {
+  ensureWeek(db, opts.now, opts.timeZone);
+  const earliest = db
+    .prepare("SELECT MIN(checkin_date) AS d FROM checkins")
+    .get() as { d: string | null };
+  const today = toLocalDate(opts.now, opts.timeZone);
+  const start = earliest.d ? mondayOf(earliest.d) : mondayOf(today);
+  db.prepare("UPDATE users SET current_streak = 0").run();
+  db.prepare(
+    "UPDATE group_state SET group_streak = 0, week_start = ? WHERE id = 1",
+  ).run(start);
+  catchUp(db, opts);
+}
+
+function weekPeople(
+  db: Sqlite,
+  weekStart: string,
+  weeklyTarget: number,
+): StatusPerson[] {
+  return listOptedIn(db).map((user) =>
+    toPerson(db, user, weekStart, weeklyTarget),
+  );
 }
 
 function joinUser(
