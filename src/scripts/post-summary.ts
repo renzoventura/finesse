@@ -10,9 +10,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  const { client, db, config, shutdown } = await bootBot();
+  const { discord, db, config, shutdown } = await bootBot();
   const text = await postSundaySummary(
-    client,
+    discord,
     db,
     config,
     createLlmProvider(config),

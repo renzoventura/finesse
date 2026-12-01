@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "finesse",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-20",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "triggers": { "crons": ["*/15 * * * *"] },
+  "durable_objects": {
+    "bindings": [{ "name": "FINESSE", "class_name": "Finesse" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Finesse"] }],
+  // Secrets (wrangler secret put): DISCORD_TOKEN, optional GEMINI_API_KEY.
+  "vars": {
+    "FINESSE_HOST": "cloudflare",
+    "TZ": "Australia/Sydney",
+    "WEEKLY_TARGET": "3",
+    "DISCORD_CLIENT_ID": "1550344498574532669",
+    "DISCORD_GUILD_ID": "1550358231233073177",
+    "CHANNEL_ID": "1550358232541823018",
+    "DISCORD_PUBLIC_KEY": "fff85a0ef686d1175c0c6899ee9f78b810254ac262ecb4a241b0452cd370e534"
+  }
+}

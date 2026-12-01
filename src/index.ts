@@ -1,57 +1,64 @@
 import { Events } from "discord.js";
+import { createApp } from "./app.js";
 import { createClient } from "./bot/client.js";
 import { commands } from "./bot/commands.js";
-import { createHandlers } from "./bot/handlers.js";
+import { createGatewayHandlers } from "./bot/gateway.js";
 import { registerCommands } from "./bot/register.js";
-import { loadConfig } from "./config.js";
+import { loadConfig } from "./config-node.js";
 import { startCron } from "./cron.js";
-import { openDb } from "./db.js";
+import { openDb } from "./db-node.js";
+import { createDiscordRest } from "./discord/api.js";
 import { startHttpServer } from "./http.js";
+import { primeMissingMarkers, runTick } from "./jobs.js";
 import { createLlmProvider } from "./llm/create.js";
-import { postChannelMessages } from "./posts.js";
 import { createActivitySources } from "./sources/create.js";
-import { ingestAllSources } from "./sources/ingest.js";
 
 async function main(): Promise<void> {
   const config = loadConfig();
   const db = openDb(config.databasePath);
   const llm = createLlmProvider(config);
   const sources = createActivitySources(config);
+  const discord = createDiscordRest(config.token);
+  const isActive = () => db.isActive(config.host === "railway");
   const now = new Date();
   db.ensureWeek(now, config.tz);
   db.catchUp({ now, timeZone: config.tz, weeklyTarget: config.weeklyTarget });
+  primeMissingMarkers(db, now, config.tz);
 
+  const jobs = { db, config, llm, sources, discord };
   const client = createClient();
-  const handlers = createHandlers({ db, config, llm, sources });
+  const handlers = createGatewayHandlers(jobs, isActive);
 
-  startHttpServer(db, config, sources, {
-    onAutoCheckin: async (message) => {
-      const channel = await client.channels.fetch(config.channelId);
-      if (channel?.isSendable()) {
-        await channel.send(message);
-      }
-    },
-  });
+  startHttpServer(
+    createApp({
+      db,
+      config,
+      sources,
+      discord,
+      isActive,
+      tick: () => runTick(jobs),
+    }),
+    config.port,
+  );
 
   client.once(Events.ClientReady, async (readyClient) => {
     console.log(`Logged in as ${readyClient.user.tag}`);
     await registerCommands(config, commands);
     console.log("Slash commands registered");
-    startCron(readyClient, db, config, llm, sources);
-    console.log(`Cron started (${config.tz})`);
+    startCron(jobs, isActive);
+    console.log(
+      `Cron started (${config.tz}) · ${isActive() ? "active" : "paused — another host is live"}`,
+    );
     console.log(
       `LLM: ${llm?.id ?? "none"} · sources: ${Object.keys(sources).join(", ") || "manual only"} · intervals: ${sources.intervals?.auth ?? "off"}${config.intervalsWebhookSecret ? "+webhook" : ""}`,
     );
+    if (!isActive()) {
+      return;
+    }
     try {
-      const result = await ingestAllSources(db, sources, {
-        now: new Date(),
-        timeZone: config.tz,
-        lookbackHours: config.lookbackHours,
-        weeklyTarget: config.weeklyTarget,
-      });
-      await postChannelMessages(readyClient, config.channelId, result.notices);
+      console.log(`[startup] ${(await runTick(jobs)).join(" · ")}`);
     } catch (error) {
-      console.error("[startup] ingest", error);
+      console.error("[startup] tick", error);
     }
   });
 

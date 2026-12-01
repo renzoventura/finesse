@@ -1,8 +1,3 @@
-import { randomBytes } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname } from "node:path";
-import type SqliteNS from "better-sqlite3";
 import type { SourceAccount } from "./sources/types.js";
 import {
   addDays,
@@ -12,10 +7,39 @@ import {
   toLocalDate,
 } from "./streaks.js";
 
-type Sqlite = SqliteNS.Database;
+export type SqlValue = string | number | null;
 
-const require = createRequire(import.meta.url);
-const Database = require("better-sqlite3") as new (filename: string) => Sqlite;
+export type SqlStatement = {
+  run(...params: SqlValue[]): { changes: number };
+  get(...params: SqlValue[]): unknown;
+  all(...params: SqlValue[]): unknown[];
+};
+
+/** The subset of better-sqlite3 Finesse uses; Durable Object storage implements it too. */
+export type SqlDriver = {
+  prepare(sql: string): SqlStatement;
+  exec(sql: string): void;
+  transaction<T>(fn: () => T): () => T;
+  close?(): void;
+};
+
+type Sqlite = SqlDriver;
+
+const DUMP_TABLES = [
+  "users",
+  "group_state",
+  "checkins",
+  "source_accounts",
+  "oauth_states",
+  "source_workouts",
+] as const;
+
+export type DbDump = {
+  version: 1;
+  tables: Record<(typeof DUMP_TABLES)[number], Record<string, SqlValue>[]>;
+  /** Last-run dates of scheduled posts, so the next host does not repeat today's. */
+  jobs?: Record<string, string>;
+};
 
 type CountRow = { n: number };
 type OptedRow = { opted_in: number };
@@ -79,17 +103,31 @@ type OauthPending = {
   source: string;
 };
 
-export type FinesseDb = ReturnType<typeof openDb>;
+export type FinesseDb = ReturnType<typeof createDb>;
 
-export function openDb(path: string) {
-  mkdirSync(dirname(path), { recursive: true });
-  const db = new Database(path);
-  db.pragma("journal_mode = WAL");
-  db.pragma("foreign_keys = ON");
+export function createDb(db: SqlDriver) {
   migrate(db);
 
   return {
-    close: () => db.close(),
+    close: () => db.close?.(),
+    isActive: (defaultActive: boolean) => isActive(db, defaultActive),
+    setActive: (active: boolean) =>
+      setHostValue(db, "active", active ? "1" : "0"),
+    getHostValue: (key: string) => getHostValue(db, key),
+    setHostValue: (key: string, value: string) => setHostValue(db, key, value),
+    exportDump: () => exportDump(db),
+    tableCounts: () =>
+      Object.fromEntries(
+        DUMP_TABLES.map((table) => [
+          table,
+          (
+            db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as {
+              n: number;
+            }
+          ).n,
+        ]),
+      ),
+    importDump: (dump: DbDump) => importDump(db, dump),
     ensureWeek: (now: Date, timeZone: string) => ensureWeek(db, now, timeZone),
     catchUp: (opts: { now: Date; timeZone: string; weeklyTarget: number }) =>
       catchUp(db, opts),
@@ -199,6 +237,11 @@ function migrate(db: Sqlite): void {
       seen_at TEXT NOT NULL,
       PRIMARY KEY (source, external_id)
     );
+
+    CREATE TABLE IF NOT EXISTS host_state (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
   `);
   ensureColumn(db, "users", "weekly_min", "INTEGER NOT NULL DEFAULT 3");
   ensureColumn(db, "users", "base_level", "TEXT");
@@ -221,6 +264,81 @@ function ensureColumn(
     return;
   }
   db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+}
+
+function getHostValue(db: Sqlite, key: string): string | null {
+  const row = db
+    .prepare("SELECT value FROM host_state WHERE key = ?")
+    .get(key) as { value: string } | undefined;
+  return row?.value ?? null;
+}
+
+function setHostValue(db: Sqlite, key: string, value: string): void {
+  db.prepare(
+    "INSERT INTO host_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  ).run(key, value);
+}
+
+function isActive(db: Sqlite, defaultActive: boolean): boolean {
+  const value = getHostValue(db, "active");
+  return value === null ? defaultActive : value === "1";
+}
+
+function tableColumns(db: Sqlite, table: string): string[] {
+  return (
+    db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+  ).map((column) => column.name);
+}
+
+function exportDump(db: Sqlite): DbDump {
+  const tables = {} as DbDump["tables"];
+  for (const table of DUMP_TABLES) {
+    tables[table] = db.prepare(`SELECT * FROM ${table}`).all() as Record<
+      string,
+      SqlValue
+    >[];
+  }
+  const jobs = Object.fromEntries(
+    (
+      db
+        .prepare("SELECT key, value FROM host_state WHERE key LIKE 'job:%'")
+        .all() as Array<{ key: string; value: string }>
+    ).map((row) => [row.key, row.value]),
+  );
+  return { version: 1, tables, jobs };
+}
+
+/** Replace every crew table with the dump. The active flag stays local to each host. */
+function importDump(db: Sqlite, dump: DbDump): Record<string, number> {
+  if (dump?.version !== 1 || typeof dump.tables !== "object") {
+    throw new Error("Unsupported dump format");
+  }
+  const counts: Record<string, number> = {};
+  db.transaction(() => {
+    for (const table of [...DUMP_TABLES].reverse()) {
+      db.prepare(`DELETE FROM ${table}`).run();
+    }
+    for (const table of DUMP_TABLES) {
+      const known = new Set(tableColumns(db, table));
+      const rows = dump.tables[table] ?? [];
+      for (const row of rows) {
+        const columns = Object.keys(row).filter((column) => known.has(column));
+        if (columns.length === 0) {
+          continue;
+        }
+        db.prepare(
+          `INSERT INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`,
+        ).run(...columns.map((column) => row[column] ?? null));
+      }
+      counts[table] = rows.length;
+    }
+    for (const [key, value] of Object.entries(dump.jobs ?? {})) {
+      if (key.startsWith("job:") && typeof value === "string") {
+        setHostValue(db, key, value);
+      }
+    }
+  })();
+  return counts;
 }
 
 function ensureWeek(db: Sqlite, now: Date, timeZone: string): void {
@@ -390,11 +508,11 @@ function joinUser(
     .get(discordId) as OptedRow | undefined;
   db.prepare(`
     INSERT INTO users (discord_id, name, current_streak, opted_in)
-    VALUES (@discordId, @name, 0, 1)
+    VALUES (?, ?, 0, 1)
     ON CONFLICT(discord_id) DO UPDATE SET
       name = excluded.name,
       opted_in = 1
-  `).run({ discordId, name });
+  `).run(discordId, name);
   return { already: existing?.opted_in === 1 };
 }
 
@@ -585,7 +703,9 @@ function createOauthState(
   discordId: string,
   source: string,
 ): string {
-  const state = randomBytes(16).toString("hex");
+  const state = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
   db.prepare(
     "INSERT INTO oauth_states (state, user_id, source, created_at) VALUES (?, ?, ?, ?)",
   ).run(state, discordId, source, new Date().toISOString());
@@ -615,22 +735,20 @@ function upsertSourceAccount(db: Sqlite, account: SourceAccount): void {
   db.prepare(`
     INSERT INTO source_accounts (
       user_id, source, external_id, access_token, refresh_token, expires_at
-    ) VALUES (
-      @discordId, @source, @externalId, @accessToken, @refreshToken, @expiresAt
-    )
+    ) VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id, source) DO UPDATE SET
       external_id = excluded.external_id,
       access_token = excluded.access_token,
       refresh_token = excluded.refresh_token,
       expires_at = excluded.expires_at
-  `).run({
-    discordId: account.discordId,
-    source: account.source,
-    externalId: account.externalId,
-    accessToken: account.accessToken,
-    refreshToken: account.refreshToken,
-    expiresAt: account.expiresAt,
-  });
+  `).run(
+    account.discordId,
+    account.source,
+    account.externalId,
+    account.accessToken,
+    account.refreshToken,
+    account.expiresAt,
+  );
   db.prepare(
     "UPDATE users SET connect_snooze_until = NULL WHERE discord_id = ?",
   ).run(account.discordId);
@@ -681,5 +799,5 @@ function claimSourceWorkout(
       row.note,
       new Date().toISOString(),
     );
-  return result.changes === 1;
+  return result.changes > 0;
 }

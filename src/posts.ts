@@ -1,7 +1,7 @@
-import type { Client, MessageCreateOptions } from "discord.js";
 import { CONNECT_NUDGE_GAP_MS, onboardButtons } from "./bot/onboard.js";
 import type { Config } from "./config.js";
 import type { FinesseDb } from "./db.js";
+import type { DiscordOut } from "./discord/api.js";
 import {
   clipDiscord,
   weeklyReportSystemPrompt,
@@ -19,7 +19,7 @@ import {
 } from "./templates.js";
 
 export async function postSundaySummary(
-  client: Client,
+  discord: DiscordOut,
   db: FinesseDb,
   config: Config,
   llm: LlmProvider | null,
@@ -45,12 +45,12 @@ export async function postSundaySummary(
       text = fallback;
     }
   }
-  await send(client, config.channelId, { content: clipDiscord(text) });
+  await discord.send(config.channelId, { content: clipDiscord(text) });
   return text;
 }
 
 export async function postFallBehindNudge(
-  client: Client,
+  discord: DiscordOut,
   db: FinesseDb,
   config: Config,
   below: number,
@@ -69,12 +69,12 @@ export async function postFallBehindNudge(
   if (!text) {
     return null;
   }
-  await send(client, config.channelId, { content: text });
+  await discord.send(config.channelId, { content: text });
   return text;
 }
 
 export async function postDailyUpdate(
-  client: Client,
+  discord: DiscordOut,
   db: FinesseDb,
   config: Config,
   now = new Date(),
@@ -83,7 +83,7 @@ export async function postDailyUpdate(
   if (!text) {
     return null;
   }
-  await send(client, config.channelId, { content: text });
+  await discord.send(config.channelId, { content: text });
   return text;
 }
 
@@ -158,17 +158,17 @@ export function renderFallBehindNudge(
 }
 
 export async function postChannelMessages(
-  client: Client,
+  discord: DiscordOut,
   channelId: string,
   messages: string[],
 ): Promise<void> {
   for (const text of messages) {
-    await send(client, channelId, { content: clipDiscord(text) });
+    await discord.send(channelId, { content: clipDiscord(text) });
   }
 }
 
 export async function postConnectReminders(
-  client: Client,
+  discord: DiscordOut,
   db: FinesseDb,
   config: Config,
   now = new Date(),
@@ -181,8 +181,10 @@ export async function postConnectReminders(
   const buttons = [onboardButtons()];
   for (const person of due) {
     try {
-      const user = await client.users.fetch(person.discordId);
-      await user.send({ content: connectNudgeDm(), components: buttons });
+      await discord.dm(person.discordId, {
+        content: connectNudgeDm(),
+        components: buttons,
+      });
       db.markConnectNudge(person.discordId, now);
     } catch {
       channelIds.push(person.discordId);
@@ -190,7 +192,7 @@ export async function postConnectReminders(
   }
   const channelText = connectNudgeChannel(channelIds);
   if (channelText) {
-    await send(client, config.channelId, {
+    await discord.send(config.channelId, {
       content: channelText,
       components: buttons,
     });
@@ -202,24 +204,12 @@ export async function postConnectReminders(
 }
 
 export async function postOnboardWelcome(
-  client: Client,
+  discord: DiscordOut,
   channelId: string,
   content: string,
 ): Promise<void> {
-  await send(client, channelId, {
+  await discord.send(channelId, {
     content,
     components: [onboardButtons()],
   });
-}
-
-async function send(
-  client: Client,
-  channelId: string,
-  payload: MessageCreateOptions,
-): Promise<void> {
-  const channel = await client.channels.fetch(channelId);
-  if (!channel?.isTextBased() || !channel.isSendable() || channel.isDMBased()) {
-    throw new Error(`Channel ${channelId} is not a guild text channel`);
-  }
-  await channel.send(payload);
 }

@@ -26,9 +26,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  const { client, db, config, shutdown } = await bootBot();
+  const { discord, db, config, shutdown } = await bootBot();
   const below = resolveBelow(config.tz);
-  const text = await postFallBehindNudge(client, db, config, below);
+  const text = await postFallBehindNudge(discord, db, config, below);
   console.log(text ?? `(nobody is below ${below} this week)`);
   await shutdown();
 }
