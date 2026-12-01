@@ -147,6 +147,27 @@ Cron does not fire if this laptop sleeps. Use Railway for the real crew.
 
 Without the volume, every deploy wipes streaks. The Dockerfile is there so `better-sqlite3` builds on Linux. Set `PUBLIC_URL` to the Railway https origin if you want Intervals OAuth or webhooks.
 
+### 7. Cloudflare (free, optional)
+
+The same bot also runs on the Cloudflare Workers free plan: one Durable Object holds the SQLite data, a Cron Trigger runs the 15-minute tick, and Discord sends slash commands and button presses to `/interactions` over HTTPS instead of the gateway. Differences from Railway: no ✅ reaction check-ins (Discord only delivers reactions over the gateway, so use `/done`), and the bot shows offline.
+
+1. `npx wrangler login`, or set `CLOUDFLARE_API_TOKEN` from the **Edit Cloudflare Workers** template (plus `CLOUDFLARE_ACCOUNT_ID` if the token can't list accounts).
+2. Discord ids and the app's public key are in `wrangler.jsonc`. Add the token: `npx wrangler secret put DISCORD_TOKEN` (and `GEMINI_API_KEY` for the coach).
+3. `pnpm cf:deploy`. It starts **paused**; nothing posts until you switch to it.
+
+### Switching hosts
+
+Each host keeps an active flag in its own database. Only the active one runs the tick, answers commands, and accepts webhooks; the paused one keeps its data as a backup.
+
+```bash
+export RAILWAY_URL=https://finesse-production-d3d2.up.railway.app
+export CLOUDFLARE_URL=https://finesse.<your-subdomain>.workers.dev
+pnpm host:status
+pnpm host:switch cloudflare   # or: pnpm host:switch railway
+```
+
+`host:switch` pauses both, copies every table from the live host to the other (checked row-for-row), points Discord's interactions endpoint at Cloudflare (or clears it for Railway's gateway), then activates the target. If any step fails it restores the old host. Scheduled posts carry their last-run date across, so a switch never repeats today's board. Add `--no-copy` to flip without moving data. Railway can be stopped once Cloudflare is live; start it again before switching back.
+
 ## Intervals.icu (auto check-in)
 
 Two layers, both free:
@@ -200,13 +221,13 @@ Finesse is a private Discord bot. Linked Intervals.icu accounts are used only to
 
 ## Schedule (`Australia/Sydney` unless `TZ` is set)
 
-- On boot — pull Intervals; unseen workouts ping the crew channel
-- Every 15 minutes — same pull
-- 10:00 — remind anyone who joined but has not linked Intervals.icu
+One tick every 15 minutes (`src/jobs.ts`, same on Railway and Cloudflare):
+
+- Every tick — roll any finished week into streaks, then pull Intervals; unseen workouts ping the crew channel
+- From 10:00 — once a day, remind anyone who joined but has not linked Intervals.icu
 - Garmin → Intervals webhook — same ping, if OAuth + `PUBLIC_URL` are configured
-- Mon–Sat 19:00 — `/daily` board (everyone, sessions so far, who still needs days)
-- Sun 19:00 — `/week` recap (how the week went, session list, leaders by workout kind)
-- Mon 00:00 — streak roll
+- Mon–Sat from 19:00 — `/daily` board once (everyone, sessions so far, who still needs days)
+- Sun from 19:00 — `/week` recap once (how the week went, session list, leaders by workout kind)
 
 Post immediately (needs a running bot, or `--dry` to print only):
 

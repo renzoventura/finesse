@@ -1,6 +1,6 @@
 # Finesse architecture
 
-One always-on Node process: Discord gateway + in-process cron + SQLite + a small HTTP server (health, OAuth, Intervals webhooks).
+One always-on Node process: Discord gateway + in-process cron + SQLite + a small HTTP server (health, OAuth, Intervals webhooks). The same core also runs on Cloudflare Workers; see [Hosting](#hosting).
 
 ```mermaid
 flowchart TB
@@ -165,10 +165,28 @@ Calendar math uses the local date string in `TZ`. Week window is `week_start` in
 | GET | `/webhooks/intervals` | Browser check; `ok` when secret env is set |
 | POST | `/webhooks/intervals` | Garmin → Intervals activity events |
 | GET | `/oauth/:source/callback` | Intervals OAuth return |
+| POST | `/interactions` | Signed Discord interactions (Cloudflare host only) |
+| GET/POST | `/internal/host` | Read or set this host's active flag (Bearer `DISCORD_TOKEN`) |
+| GET | `/internal/export` | Every crew table as JSON (Bearer) |
+| POST | `/internal/import` | Replace every crew table; host must be paused (Bearer) |
+| POST | `/internal/tick` | Run one scheduler pass now (Bearer) |
+| POST | `/internal/catch-up` | Rebuild history and streaks after an outage (Bearer) |
 
 ## Hosting
 
-SQLite must sit on a persistent volume. Railway volume at `/data`, `DATABASE_PATH=/data/finesse.sqlite`, one replica.
+Two hosts share everything above the storage and transport edges:
+
+| | Railway (`src/index.ts`) | Cloudflare (`src/worker/index.ts`) |
+|---|---|---|
+| SQLite | better-sqlite3 on a volume (`src/db-node.ts`) | One Durable Object's storage (`src/worker/do-sql.ts`) |
+| Discord in | Gateway via discord.js (`src/bot/gateway.ts`) | HTTP interactions (`src/bot/http-interactions.ts`) |
+| Discord out | REST (`src/discord/api.ts`) | REST |
+| Schedule | node-cron every 15 min → `runTick` | Cron Trigger every 15 min → `runTick` |
+| ✅ reactions | yes | no (gateway only) |
+
+`src/db.ts` takes any `SqlDriver`; `src/bot/handlers.ts` takes plain interaction data plus a `Responder`. Each host stores `active` in `host_state`: Railway defaults to active, Cloudflare to paused. `pnpm host:switch` moves data and the Discord interactions endpoint between them.
+
+On Railway, SQLite must sit on a persistent volume at `/data`, `DATABASE_PATH=/data/finesse.sqlite`, one replica.
 
 `PUBLIC_URL` must be the public https origin for OAuth and Intervals webhooks: `{PUBLIC_URL}/oauth/intervals/callback`, `{PUBLIC_URL}/webhooks/intervals`.
 
