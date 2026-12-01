@@ -161,7 +161,7 @@ Each host keeps an active flag in its own database. Only the active one runs the
 
 ```bash
 export RAILWAY_URL=https://finesse-production-d3d2.up.railway.app
-export CLOUDFLARE_URL=https://finesse.<your-subdomain>.workers.dev
+export CLOUDFLARE_URL=https://finesse.finesse-crew.workers.dev
 pnpm host:status
 pnpm host:switch cloudflare   # or: pnpm host:switch railway
 ```
