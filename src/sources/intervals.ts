@@ -173,9 +173,10 @@ async function pullActivities(
   account: SourceAccount,
   window: { after: Date },
   timeZone: string,
+  options: { hydrate?: boolean; newest?: string } = {},
 ): Promise<PulledSession[]> {
   const oldest = toLocalDate(window.after, timeZone);
-  const newest = toLocalDate(new Date(), timeZone);
+  const newest = options.newest ?? toLocalDate(new Date(), timeZone);
   const params = new URLSearchParams({ oldest, newest });
   const response = await fetchFn(
     `https://intervals.icu/api/v1/athlete/0/activities?${params}`,
@@ -191,7 +192,10 @@ async function pullActivities(
   const sessions: PulledSession[] = [];
   const seen = new Set<string>();
   for (const listed of activities) {
-    const activity = await hydrateIntervalsActivity(fetchFn, account, listed);
+    const activity =
+      options.hydrate === false
+        ? listed
+        : await hydrateIntervalsActivity(fetchFn, account, listed);
     const session = sessionFromIntervalsActivity(activity, timeZone);
     if (!session || session.date < oldest) {
       continue;
@@ -204,6 +208,21 @@ async function pullActivities(
     sessions.push(session);
   }
   return sessions;
+}
+
+export async function listIntervalsSessions(
+  fetchFn: typeof fetch,
+  account: SourceAccount,
+  window: { oldest: string; newest: string },
+  timeZone: string,
+): Promise<PulledSession[]> {
+  return pullActivities(
+    fetchFn,
+    account,
+    { after: new Date(`${window.oldest}T00:00:00.000Z`) },
+    timeZone,
+    { hydrate: false, newest: window.newest },
+  );
 }
 
 export function sessionFromIntervalsActivity(

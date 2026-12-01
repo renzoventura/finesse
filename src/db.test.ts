@@ -144,6 +144,39 @@ describe("monday catch-up", () => {
     db.close();
   });
 
+  it("rebuilds streaks from stored days after empty weeks were rolled", () => {
+    const db = tempDb();
+    db.join("u1", "Renzo");
+    for (let day = 0; day < 3; day += 1) {
+      db.recordCheckin("u1", "Renzo", null, {
+        now: new Date(
+          `2026-09-${String(7 + day).padStart(2, "0")}T02:00:00.000Z`,
+        ),
+        timeZone: TZ,
+      });
+    }
+    for (let day = 0; day < 3; day += 1) {
+      db.recordCheckin("u1", "Renzo", null, {
+        now: new Date(
+          `2026-09-${String(21 + day).padStart(2, "0")}T02:00:00.000Z`,
+        ),
+        timeZone: TZ,
+      });
+    }
+    const monSep28 = new Date("2026-09-27T14:00:00.000Z");
+    db.catchUp({ now: monSep28, timeZone: TZ, weeklyTarget: TARGET });
+    db.rebuildStreaks({ now: monSep28, timeZone: TZ, weeklyTarget: TARGET });
+    const status = db.status({
+      now: monSep28,
+      timeZone: TZ,
+      weeklyTarget: TARGET,
+    });
+    expect(status.weekStart).toBe("2026-09-28");
+    expect(status.people[0]?.currentStreak).toBe(1);
+    expect(status.groupStreak).toBe(1);
+    db.close();
+  });
+
   it("ignores lurkers who never joined", () => {
     const db = tempDb();
     db.join("u1", "Renzo");
